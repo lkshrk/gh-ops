@@ -172,6 +172,7 @@ after their base preset:
 
 ## Policy
 
+- new update branches open on Mondays (Europe/Berlin), any time of day
 - patch, minor, pin, and digest updates may automerge after checks pass
 - major updates require Dependency Dashboard approval before automerge
 - GitHub Actions are pinned to commit digests (`helpers:pinGitHubActionDigests`)

@@ -4,8 +4,9 @@
     "config:recommended",
     ":dependencyDashboard",
     ":semanticCommits",
-    "schedule:earlyMondays",
   ],
+  // The cron fires irregularly; a 4-hour window missed whole weeks.
+  schedule: ["on monday"],
   minimumReleaseAge: "48 hours",
   rangeStrategy: "replace",
   rebaseWhen: "behind-base-branch",
