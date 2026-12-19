@@ -22,15 +22,20 @@ still enforces every CI, release-age, and approval gate. Failed suites, forked o
 unassociated heads, other apps, and non-Renovate branches are ignored. Central
 Renovate runs use `main`, so their completion cannot trigger another run.
 
-The Renovate workflow queues pending runs per owner with `queue: max` so a new
-targeted dispatch does not replace another repository's pending run. Running
-jobs are allowed to finish; the two-hour schedule remains the fallback.
+Triggers are debounced per repository: the dispatch goes out once
+`RENOVATE_BRIDGE_QUIET_MS` passes without another trigger for that repository,
+and at the latest `RENOVATE_BRIDGE_MAX_WAIT_MS` after the first. Ticking several
+dashboard checkboxes, or one Renovate push whose workflows each report a check
+suite, therefore becomes one Renovate run. Pending dispatches live in memory; a restart
+drops them, and the two-hour schedule remains the fallback.
+
+The Renovate workflow keeps one pending run per owner and target, so a dispatch
+that still overlaps a running job waits for it instead of starting a second run.
 
 `registry_package.published` deliveries trigger a run for the consumer mapped to the
 publishing repository in `PACKAGE_TRIGGER_TARGETS`, so a self-published image is picked up
 minutes after it lands in GHCR instead of on the next scheduled run. A release that pushes
-several images sends one dispatch per image; the workflow's per-owner concurrency group
-collapses them into at most one running and one queued run, and the queued run sees every image.
+several images is debounced into one dispatch, and the run sees every image.
 
 A GitHub App has a single webhook URL, so the bridge also fans deliveries out to
 an in-cluster OpenHands automation service that has no public ingress. Once the
@@ -59,6 +64,8 @@ at most one duplicate review.
 | `PACKAGE_TRIGGER_TARGETS` | — | Comma-separated `source/repo=target/repo` pairs; a package published by `source/repo` triggers Renovate for `target/repo`. `owner/*` matches every repository of that owner; an exact pair wins over the wildcard. |
 | `PORT` | `3000` | HTTP listen port. |
 | `RENOVATE_BRIDGE_DRY_RUN` | `false` | Log but do not dispatch or forward. |
+| `RENOVATE_BRIDGE_QUIET_MS` | `30000` | Quiet period per repository before its dispatch goes out. |
+| `RENOVATE_BRIDGE_MAX_WAIT_MS` | `300000` | Longest a repository's dispatch waits after its first trigger. |
 | `OPENHANDS_EVENTS_URL` | — | Forward deliveries to this URL. Unset disables forwarding. |
 | `OPENHANDS_WEBHOOK_SECRET` | — | Required when `OPENHANDS_EVENTS_URL` is set. Signs the forwarded body. |
 | `OPENHANDS_FORWARD_EVENTS` | `pull_request,issue_comment` | Comma-separated `X-GitHub-Event` allowlist. |

@@ -8,6 +8,7 @@ const {
   verifyGitHubSignature,
   buildBridgeLogEntry,
   createDeliveryDeduper,
+  createDispatchDebouncer,
   forwardToOpenHands,
   reviewKey,
   triggerDispatch,
@@ -591,4 +592,107 @@ test('builds a review key only from a pull request payload', () => {
   );
   assert.equal(reviewKey('issue_comment', { repository: { full_name: 'o/r' }, issue: { number: 5 } }), null);
   assert.equal(reviewKey('pull_request', { repository: { full_name: 'o/r' } }), null);
+});
+
+function fakeClock() {
+  let time = 0;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => time,
+    setTimer(fn, ms) {
+      const id = nextId++;
+      timers.set(id, { fn, at: time + ms });
+      return id;
+    },
+    clearTimer(id) {
+      timers.delete(id);
+    },
+    async advance(ms) {
+      time += ms;
+      for (const [id, timer] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+        if (timer.at <= time) {
+          timers.delete(id);
+          await timer.fn();
+        }
+      }
+    },
+  };
+}
+
+function debouncerWith(clock) {
+  const dispatched = [];
+  const logs = [];
+  const debouncer = createDispatchDebouncer({
+    quietMs: 30_000,
+    maxWaitMs: 300_000,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    dispatch: async (repository) => {
+      dispatched.push(repository);
+      return { status: 204 };
+    },
+    log: (outcome, details) => logs.push({ outcome, ...details }),
+  });
+  return { debouncer, dispatched, logs };
+}
+
+test('a burst of triggers for one repository dispatches once after it goes quiet', async () => {
+  const clock = fakeClock();
+  const { debouncer, dispatched, logs } = debouncerWith(clock);
+  debouncer.schedule('lkshrk/d-streamy', 'issues.edited');
+  await clock.advance(10_000);
+  debouncer.schedule('lkshrk/d-streamy', 'check_suite.completed on renovate/a');
+  await clock.advance(29_000);
+  assert.deepEqual(dispatched, []);
+  await clock.advance(1_000);
+  assert.deepEqual(dispatched, ['lkshrk/d-streamy']);
+  assert.equal(logs[0].outcome, 'triggered');
+  assert.match(logs[0].reason, /^2 trigger\(s\): issues\.edited, check_suite/);
+});
+
+test('repositories are debounced independently', async () => {
+  const clock = fakeClock();
+  const { debouncer, dispatched } = debouncerWith(clock);
+  debouncer.schedule('lkshrk/a', 'issues.edited');
+  await clock.advance(20_000);
+  debouncer.schedule('lkshrk/b', 'issues.edited');
+  await clock.advance(10_000);
+  assert.deepEqual(dispatched, ['lkshrk/a']);
+  await clock.advance(20_000);
+  assert.deepEqual(dispatched, ['lkshrk/a', 'lkshrk/b']);
+});
+
+test('a steady stream of triggers still dispatches by the maximum wait', async () => {
+  const clock = fakeClock();
+  const { debouncer, dispatched } = debouncerWith(clock);
+  for (let elapsed = 0; elapsed < 300_000; elapsed += 20_000) {
+    debouncer.schedule('lkshrk/d-streamy', 'issues.edited');
+    await clock.advance(20_000);
+  }
+  assert.deepEqual(dispatched, ['lkshrk/d-streamy']);
+});
+
+test('a failed dispatch is logged and the next trigger schedules again', async () => {
+  const clock = fakeClock();
+  const logs = [];
+  let calls = 0;
+  const debouncer = createDispatchDebouncer({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    dispatch: async () => {
+      calls += 1;
+      throw new Error('dispatch failed: 500');
+    },
+    log: (outcome, details) => logs.push({ outcome, ...details }),
+  });
+  debouncer.schedule('lkshrk/d-streamy', 'issues.edited');
+  await clock.advance(30_000);
+  assert.equal(logs[0].outcome, 'dispatch_failed');
+  assert.equal(logs[0].error, 'dispatch failed: 500');
+  debouncer.schedule('lkshrk/d-streamy', 'issues.edited');
+  await clock.advance(30_000);
+  assert.equal(calls, 2);
 });
