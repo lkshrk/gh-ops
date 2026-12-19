@@ -2,10 +2,10 @@ const http = require('node:http');
 const {
   buildBridgeLogEntry,
   createDeliveryDeduper,
+  createDispatchDebouncer,
   forwardToOpenHands,
   logBridgeEvent,
   resolveTrigger,
-  triggerDispatch,
   verifyGitHubSignature,
 } = require('./bridge');
 
@@ -19,6 +19,11 @@ if (process.env.OPENHANDS_EVENTS_URL && !process.env.OPENHANDS_WEBHOOK_SECRET) {
 
 const deliveryDeduper = createDeliveryDeduper({
   ttlMs: Number(process.env.RENOVATE_BRIDGE_DELIVERY_TTL_MS || 60 * 60 * 1000),
+});
+
+const dispatchDebouncer = createDispatchDebouncer({
+  quietMs: Number(process.env.RENOVATE_BRIDGE_QUIET_MS || 30 * 1000),
+  maxWaitMs: Number(process.env.RENOVATE_BRIDGE_MAX_WAIT_MS || 5 * 60 * 1000),
 });
 
 function readBody(request) {
@@ -100,15 +105,15 @@ async function handleWebhook(request, response) {
     return;
   }
 
-  const dispatch = await triggerDispatch(trigger.repository);
-  logBridgeEvent('triggered', logDetails);
+  const scheduled = dispatchDebouncer.schedule(trigger.repository, trigger.reason);
+  logBridgeEvent('scheduled', logDetails);
   sendJson(response, 202, {
     ok: true,
     triggered: true,
     repository: trigger.repository,
     reason: trigger.reason,
     delivery,
-    dispatch,
+    scheduled,
   });
 }
 

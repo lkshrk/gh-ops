@@ -232,6 +232,51 @@ function createDeliveryDeduper(options = {}) {
   };
 }
 
+// Holds a repository's dispatch until its triggers go quiet, so a burst becomes one Renovate run.
+function createDispatchDebouncer(options = {}) {
+  const quietMs = options.quietMs ?? 30 * 1000;
+  const maxWaitMs = options.maxWaitMs ?? 5 * 60 * 1000;
+  const now = options.now || Date.now;
+  const setTimer = options.setTimer || setTimeout;
+  const clearTimer = options.clearTimer || clearTimeout;
+  const dispatch = options.dispatch || triggerDispatch;
+  const log = options.log || logBridgeEvent;
+  const pending = new Map();
+
+  async function fire(repository) {
+    const entry = pending.get(repository);
+    pending.delete(repository);
+    const details = {
+      repository,
+      reason: `${entry.triggers} trigger(s): ${entry.reasons.join(', ')}`,
+    };
+    try {
+      const result = await dispatch(repository);
+      log('triggered', { ...details, status: result && String(result.status) });
+    } catch (error) {
+      log('dispatch_failed', { ...details, error: error.message });
+    }
+  }
+
+  return {
+    schedule(repository, reason) {
+      const time = now();
+      const entry = pending.get(repository) || { first: time, triggers: 0, reasons: [] };
+      if (entry.timer) {
+        clearTimer(entry.timer);
+      }
+      entry.triggers += 1;
+      if (!entry.reasons.includes(reason)) {
+        entry.reasons.push(reason);
+      }
+      const delayMs = Math.max(0, Math.min(quietMs, entry.first + maxWaitMs - time));
+      entry.timer = setTimer(() => fire(repository), delayMs);
+      pending.set(repository, entry);
+      return { delayMs, triggers: entry.triggers };
+    },
+  };
+}
+
 async function triggerDispatch(repository, options = {}) {
   const dispatchRepo = options.dispatchRepo || process.env.DISPATCH_REPO || 'lkshrk/gh-ops';
   const token = options.token || process.env.GITHUB_DISPATCH_TOKEN;
@@ -357,6 +402,7 @@ async function forwardToOpenHands({ event, delivery, action, rawBody, options = 
 module.exports = {
   buildBridgeLogEntry,
   createDeliveryDeduper,
+  createDispatchDebouncer,
   forwardToOpenHands,
   openhandsHeadDeduper,
   reviewKey,
