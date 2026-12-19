@@ -46,7 +46,9 @@ const config = {
 
   pruneStaleBranches: true,
 
-  
+  // postUpgradeTasks may only refresh a sibling Cargo workspace's lockfile.
+  allowedCommands: ['^cargo fetch --manifest-path [\\w./-]+/Cargo\\.toml$'],
+
   timezone: 'Europe/Berlin',
 };
 
